@@ -2,14 +2,14 @@ import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import { ethers } from 'ethers';
-import { LogOut, Plus, Clock, CheckCircle2, Copy, ShieldCheck, Activity, AlertTriangle, XCircle, Send, Share2, ExternalLink, Trash2, RefreshCw } from 'lucide-react';
-// IMPORTANT: Make sure to export deleteInvoice from your api.js file
-import { getInvoices, createInvoice, logoutAdmin, getPayoutRequests, updatePayoutStatus, deleteInvoice } from '../utils/api';
+import { LogOut, Plus, Clock, CheckCircle2, Copy, ShieldCheck, Activity, AlertTriangle, XCircle, Send, Share2, ExternalLink, Trash2, RefreshCw, ArrowDownLeft } from 'lucide-react';
+import { getInvoices, createInvoice, logoutAdmin, getPayoutRequests, updatePayoutStatus, deleteInvoice, getDirectPayments } from '../utils/api';
 
 export default function Dashboard() {
-  const [activeTab, setActiveTab] = useState('invoices'); // 'invoices' | 'payouts'
+  const [activeTab, setActiveTab] = useState('invoices'); // 'invoices' | 'payouts' | 'direct'
   const [invoices, setInvoices] = useState([]);
   const [payouts, setPayouts] = useState([]);
+  const [directPayments, setDirectPayments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -29,13 +29,15 @@ export default function Dashboard() {
 
   const fetchInitialData = useCallback(async () => {
     try {
-      const [invRes, payRes] = await Promise.all([
+      const [invRes, payRes, directRes] = await Promise.all([
         getInvoices(),
-        getPayoutRequests()
+        getPayoutRequests(),
+        getDirectPayments()
       ]);
 
       if (invRes.success) setInvoices(invRes.invoices);
       if (payRes.success) setPayouts(payRes.requests);
+      if (directRes.success) setDirectPayments(directRes.payments);
     } catch (error) {
       console.error('Failed to fetch data:', error);
       navigate('/login');
@@ -67,6 +69,11 @@ export default function Dashboard() {
     socket.on('payout_requested', (newRequest) => {
       setPayouts((prev) => [newRequest, ...prev]);
       showToast('New payout request received!', 'info');
+    });
+
+    socket.on('direct_payment_received', (payment) => {
+      setDirectPayments((prev) => [payment, ...prev]);
+      showToast('New direct deposit received!', 'success');
     });
 
     return () => socket.disconnect();
@@ -272,16 +279,19 @@ export default function Dashboard() {
         <div className="lg:col-span-8">
           <div className="bg-[#0D121D] border border-white/5 rounded-2xl shadow-xl overflow-hidden">
             
-            <div className="flex items-center justify-between border-b border-white/5 pr-4">
-              <div className="flex flex-1">
-                <button onClick={() => setActiveTab('invoices')} className={`flex-1 py-4 text-sm font-bold tracking-wide transition-colors ${activeTab === 'invoices' ? 'text-[#10B981] border-b-2 border-[#10B981] bg-white/[0.02]' : 'text-slate-500 hover:text-slate-300'}`}>
-                  Accounts Receivable (Invoices)
+            <div className="flex items-center justify-between border-b border-white/5 pr-4 bg-white/[0.01]">
+              <div className="flex flex-1 overflow-x-auto">
+                <button onClick={() => setActiveTab('invoices')} className={`px-6 py-4 text-sm font-bold tracking-wide transition-colors whitespace-nowrap ${activeTab === 'invoices' ? 'text-[#10B981] border-b-2 border-[#10B981] bg-white/[0.02]' : 'text-slate-500 hover:text-slate-300'}`}>
+                  Accounts Receivable
                 </button>
-                <button onClick={() => setActiveTab('payouts')} className={`flex-1 py-4 text-sm font-bold tracking-wide transition-colors ${activeTab === 'payouts' ? 'text-[#10B981] border-b-2 border-[#10B981] bg-white/[0.02]' : 'text-slate-500 hover:text-slate-300'}`}>
-                  Accounts Payable (Payouts)
+                <button onClick={() => setActiveTab('payouts')} className={`px-6 py-4 text-sm font-bold tracking-wide transition-colors whitespace-nowrap ${activeTab === 'payouts' ? 'text-[#10B981] border-b-2 border-[#10B981] bg-white/[0.02]' : 'text-slate-500 hover:text-slate-300'}`}>
+                  Accounts Payable
+                </button>
+                <button onClick={() => setActiveTab('direct')} className={`px-6 py-4 text-sm font-bold tracking-wide transition-colors whitespace-nowrap ${activeTab === 'direct' ? 'text-[#10B981] border-b-2 border-[#10B981] bg-white/[0.02]' : 'text-slate-500 hover:text-slate-300'}`}>
+                  Direct Deposits
                 </button>
               </div>
-              <button onClick={handleRefresh} disabled={isRefreshing} className="p-2 text-slate-400 hover:text-white transition-all rounded-lg hover:bg-white/5">
+              <button onClick={handleRefresh} disabled={isRefreshing} className="p-2 ml-4 text-slate-400 hover:text-white transition-all rounded-lg hover:bg-white/5 shrink-0">
                 <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-[#10B981]' : ''}`} />
               </button>
             </div>
@@ -289,14 +299,15 @@ export default function Dashboard() {
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-white/5 text-xs text-slate-500 uppercase tracking-wider bg-white/[0.01]">
-                    <th className="p-5 font-semibold">Invoice / Details</th>
+                  <tr className="border-b border-white/5 text-xs text-slate-500 uppercase tracking-wider bg-[#0D121D]">
+                    <th className="p-5 font-semibold">Details / ID</th>
                     <th className="p-5 font-semibold">Amount</th>
-                    <th className="p-5 font-semibold">Status</th>
+                    <th className="p-5 font-semibold">Status / Tx</th>
                     <th className="p-5 font-semibold text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
+                  {/* INVOICES TAB */}
                   {activeTab === 'invoices' && (
                     invoices.length === 0 ? (
                       <tr><td colSpan="4" className="p-8 text-center text-slate-500">No invoices generated yet.</td></tr>
@@ -353,6 +364,7 @@ export default function Dashboard() {
                     )
                   )}
 
+                  {/* PAYOUTS TAB */}
                   {activeTab === 'payouts' && (
                     payouts.length === 0 ? (
                       <tr><td colSpan="4" className="p-8 text-center text-slate-500">No payout requests pending.</td></tr>
@@ -404,6 +416,43 @@ export default function Dashboard() {
                       ))
                     )
                   )}
+
+                  {/* DIRECT PAYMENTS TAB */}
+                  {activeTab === 'direct' && (
+                    directPayments.length === 0 ? (
+                      <tr><td colSpan="4" className="p-8 text-center text-slate-500">No direct deposits recorded yet.</td></tr>
+                    ) : (
+                      directPayments.map((pay) => (
+                        <tr key={pay._id} className="border-b border-white/5 hover:bg-white/[0.02] transition-colors">
+                          <td className="p-5">
+                            <div className="flex items-center gap-1.5 text-sm font-mono text-white mb-1">
+                              <ArrowDownLeft className="w-4 h-4 text-[#10B981]" />
+                              {pay.senderAddress.substring(0, 12)}...
+                              <button onClick={() => copyToClipboard(pay.senderAddress, 'Sender Address Copied')} className="text-slate-500 hover:text-white"><Copy className="w-3 h-3" /></button>
+                            </div>
+                            {pay.message && <div className="text-xs text-slate-400 italic max-w-[250px] truncate">"{pay.message}"</div>}
+                          </td>
+                          <td className="p-5">
+                            <div className="font-bold text-white text-sm">{pay.amountWei}</div>
+                            <div className="text-xs text-slate-500">{pay.currency}</div>
+                          </td>
+                          <td className="p-5">
+                            <div className="flex flex-col gap-2">
+                              <span className="inline-flex w-fit items-center gap-1.5 bg-[#10B981]/10 text-[#10B981] px-3 py-1 rounded-full text-xs font-bold">
+                                <CheckCircle2 className="w-3.5 h-3.5" /> Verified
+                              </span>
+                            </div>
+                          </td>
+                          <td className="p-5 text-right">
+                            <a href={getExplorerUrl(pay.networkChainId, pay.txHash)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 px-3 py-2 bg-[#131B2A] hover:bg-white/5 text-slate-300 text-xs font-bold rounded-lg transition-all border border-white/10">
+                              <ExternalLink className="w-3.5 h-3.5" /> View on Explorer
+                            </a>
+                          </td>
+                        </tr>
+                      ))
+                    )
+                  )}
+
                 </tbody>
               </table>
             </div>

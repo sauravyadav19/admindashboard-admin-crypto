@@ -75,3 +75,11 @@ export const deleteInvoice = async (id) => {
     return { success: false, error: 'Network error or failed to delete invoice' };
   }
 };
+
+export const getDirectPayments = async () => {
+  const res = await fetch(`${API_BASE}/direct-payments`, {
+    method: 'GET',
+    credentials: 'include',
+  });
+  return res.json();
+};
