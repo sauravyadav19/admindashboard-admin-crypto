@@ -19,9 +19,13 @@ export default function Dashboard() {
     requestedAmountWei: '',
     currency: 'ETH',
     networkChainId: 1,
+    description: '',
   });
   
   const navigate = useNavigate();
+
+  // Fallback to your exact live Vercel URL if the env var isn't set yet
+  const frontendUrl = import.meta.env.VITE_FRONTEND_URL || 'https://crytpo-digitaldost-f.vercel.app';
 
   useEffect(() => {
     const fetchInitialData = async () => {
@@ -47,24 +51,21 @@ export default function Dashboard() {
 
     fetchInitialData();
 
-    const socket = io(import.meta.env.VITE_API_URL, { 
-      withCredentials: true 
-    });
+    const socketUrl = import.meta.env.VITE_API_URL || '/';
+    const socket = io(socketUrl, { withCredentials: true });
 
     socket.on('connect', () => console.log('Secure WebSocket connected'));
     
-    // Existing Invoice Listeners
     socket.on('invoice_created', (newInvoice) => {
       setInvoices((prev) => [newInvoice, ...prev]);
-      showToast('New invoice created successfully.', 'success');
+      showToast(`Invoice ${newInvoice.invoiceNumber} created successfully.`, 'success');
     });
 
     socket.on('payment_verified', (data) => {
       setInvoices((prev) => prev.map((inv) => inv._id === data.invoice._id ? data.invoice : inv));
-      showToast(`Payment verified for invoice ${data.invoice._id.substring(0, 8)}...`, 'success');
+      showToast(`Payment verified for ${data.invoice.invoiceNumber}.`, 'success');
     });
 
-    // New Payout Request Listener
     socket.on('payout_requested', (newRequest) => {
       setPayouts((prev) => [newRequest, ...prev]);
       showToast('New payout request received!', 'info');
@@ -95,7 +96,7 @@ export default function Dashboard() {
     try {
       const response = await createInvoice(formData);
       if (response.success) {
-        setFormData({ clientAddress: '', requestedAmountWei: '', currency: 'ETH', networkChainId: 1 });
+        setFormData({ clientAddress: '', requestedAmountWei: '', currency: 'ETH', networkChainId: 1, description: '' });
       } else {
         showToast(response.error, 'error');
       }
@@ -105,8 +106,6 @@ export default function Dashboard() {
       setIsSubmitting(false);
     }
   };
-
-  // --- Accounts Payable Logic ---
 
   const handleRejectPayout = async (id) => {
     try {
@@ -134,7 +133,6 @@ export default function Dashboard() {
       const provider = new ethers.BrowserProvider(window.ethereum);
       const signer = await provider.getSigner();
       
-      // Request MetaMask to send the transaction
       const tx = await signer.sendTransaction({
         to: request.requesterAddress,
         value: request.requestedAmountWei
@@ -142,7 +140,6 @@ export default function Dashboard() {
 
       showToast('Transaction submitted. Awaiting backend confirmation...', 'info');
 
-      // Update backend with the transaction hash
       const res = await updatePayoutStatus(request._id, 'paid', tx.hash);
       
       if (res.success) {
@@ -189,7 +186,7 @@ export default function Dashboard() {
 
       <div className="max-w-7xl mx-auto px-4 mt-10 grid grid-cols-1 lg:grid-cols-12 gap-8">
         
-        {/* Left Column: Form */}
+        {/* Form Column */}
         <div className="lg:col-span-4 space-y-6">
           <div className="bg-[#0D121D] border border-white/5 rounded-2xl p-6 shadow-xl">
             <h2 className="text-lg font-bold text-white mb-6 flex items-center gap-2">
@@ -200,10 +197,17 @@ export default function Dashboard() {
                 <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Client Wallet Address</label>
                 <input type="text" required value={formData.clientAddress} onChange={(e) => setFormData({...formData, clientAddress: e.target.value})} className="w-full bg-[#131B2A] border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-[#10B981]" placeholder="0x..." />
               </div>
+              
+              <div>
+                <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Description / Services</label>
+                <input type="text" required maxLength={500} value={formData.description} onChange={(e) => setFormData({...formData, description: e.target.value})} className="w-full bg-[#131B2A] border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-[#10B981]" placeholder="Web3 Consulting Services" />
+              </div>
+
               <div>
                 <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Amount (Raw Wei)</label>
                 <input type="text" required value={formData.requestedAmountWei} onChange={(e) => setFormData({...formData, requestedAmountWei: e.target.value})} className="w-full bg-[#131B2A] border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-[#10B981] font-mono" placeholder="1000000000000000000" />
               </div>
+              
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Currency</label>
@@ -221,6 +225,7 @@ export default function Dashboard() {
                   </select>
                 </div>
               </div>
+              
               <button type="submit" disabled={isSubmitting} className="w-full bg-[#10B981] hover:bg-[#059669] text-black font-bold py-3 rounded-xl transition-all disabled:opacity-50 mt-4">
                 {isSubmitting ? 'Generating...' : 'Generate Invoice'}
               </button>
@@ -228,11 +233,10 @@ export default function Dashboard() {
           </div>
         </div>
 
-        {/* Right Column: Tabbed Ledger */}
+        {/* Ledger Column */}
         <div className="lg:col-span-8">
           <div className="bg-[#0D121D] border border-white/5 rounded-2xl shadow-xl overflow-hidden">
             
-            {/* Tab Navigation */}
             <div className="flex border-b border-white/5">
               <button onClick={() => setActiveTab('invoices')} className={`flex-1 py-4 text-sm font-bold tracking-wide transition-colors ${activeTab === 'invoices' ? 'text-[#10B981] border-b-2 border-[#10B981] bg-white/[0.02]' : 'text-slate-500 hover:text-slate-300'}`}>
                 Accounts Receivable (Invoices)
@@ -246,29 +250,38 @@ export default function Dashboard() {
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-white/5 text-xs text-slate-500 uppercase tracking-wider bg-white/[0.01]">
-                    <th className="p-5 font-semibold">ID / {activeTab === 'invoices' ? 'Client' : 'Requester'}</th>
+                    <th className="p-5 font-semibold">Invoice / Details</th>
                     <th className="p-5 font-semibold">Amount</th>
                     <th className="p-5 font-semibold">Status</th>
-                    {activeTab === 'payouts' && <th className="p-5 font-semibold text-right">Actions</th>}
+                    <th className="p-5 font-semibold text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {activeTab === 'invoices' && (
                     invoices.length === 0 ? (
-                      <tr><td colSpan="3" className="p-8 text-center text-slate-500">No invoices generated yet.</td></tr>
+                      <tr><td colSpan="4" className="p-8 text-center text-slate-500">No invoices generated yet.</td></tr>
                     ) : (
                       invoices.map((inv) => (
                         <tr key={inv._id} className="border-b border-white/5 hover:bg-white/[0.02] transition-colors">
                           <td className="p-5">
-                            <div className="flex items-center gap-2 mb-1">
-                              <span className="font-mono text-white text-sm">{inv._id.substring(0, 8)}...</span>
-                              <button onClick={() => copyToClipboard(inv._id)} className="text-slate-500 hover:text-[#10B981]"><Copy className="w-3 h-3" /></button>
-                            </div>
-                            <span className="text-xs text-slate-500 font-mono">{inv.clientAddress.substring(0, 8)}...</span>
+                            <div className="font-bold text-white text-sm mb-1">{inv.invoiceNumber}</div>
+                            <div className="text-xs text-slate-400 truncate max-w-[200px] mb-1">{inv.description}</div>
+                            <span className="text-[10px] text-slate-500 font-mono">To: {inv.clientAddress.substring(0, 10)}...</span>
                           </td>
-                          <td className="p-5"><div className="font-bold text-white text-sm">{inv.requestedAmountWei}</div><div className="text-xs text-slate-500">{inv.currency}</div></td>
+                          <td className="p-5">
+                            <div className="font-bold text-white text-sm">{inv.requestedAmountWei}</div>
+                            <div className="text-xs text-slate-500">{inv.currency}</div>
+                          </td>
                           <td className="p-5">
                             {inv.status === 'paid' ? <span className="inline-flex items-center gap-1.5 bg-[#10B981]/10 text-[#10B981] px-3 py-1 rounded-full text-xs font-bold"><CheckCircle2 className="w-3.5 h-3.5" /> Paid</span> : <span className="inline-flex items-center gap-1.5 bg-yellow-500/10 text-yellow-500 px-3 py-1 rounded-full text-xs font-bold"><Clock className="w-3.5 h-3.5" /> Pending</span>}
+                          </td>
+                          <td className="p-5 text-right">
+                            <button 
+                              onClick={() => copyToClipboard(`${frontendUrl}/pay/${inv._id}`)} 
+                              className="flex items-center justify-end gap-1.5 ml-auto px-3 py-2 bg-[#131B2A] hover:bg-white/5 text-slate-300 text-xs font-bold rounded-lg transition-all border border-white/10"
+                            >
+                              <Copy className="w-3.5 h-3.5" /> Copy Link
+                            </button>
                           </td>
                         </tr>
                       ))
@@ -289,7 +302,10 @@ export default function Dashboard() {
                             <span className="text-xs text-slate-500 font-mono">{req.requesterAddress.substring(0, 8)}...</span>
                             {req.reason && <p className="mt-1 text-xs text-slate-400 italic max-w-[200px] truncate">"{req.reason}"</p>}
                           </td>
-                          <td className="p-5"><div className="font-bold text-white text-sm">{req.requestedAmountWei}</div><div className="text-xs text-slate-500">{req.currency}</div></td>
+                          <td className="p-5">
+                            <div className="font-bold text-white text-sm">{req.requestedAmountWei}</div>
+                            <div className="text-xs text-slate-500">{req.currency}</div>
+                          </td>
                           <td className="p-5">
                             {req.status === 'paid' && <span className="inline-flex items-center gap-1.5 bg-[#10B981]/10 text-[#10B981] px-3 py-1 rounded-full text-xs font-bold"><CheckCircle2 className="w-3.5 h-3.5" /> Paid</span>}
                             {req.status === 'pending' && <span className="inline-flex items-center gap-1.5 bg-yellow-500/10 text-yellow-500 px-3 py-1 rounded-full text-xs font-bold"><Clock className="w-3.5 h-3.5" /> Pending</span>}
