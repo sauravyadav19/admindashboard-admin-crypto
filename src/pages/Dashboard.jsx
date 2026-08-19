@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import { ethers } from 'ethers';
-import { LogOut, Plus, Clock, CheckCircle2, Copy, ShieldCheck, Activity, AlertTriangle, XCircle, Send } from 'lucide-react';
+import { LogOut, Plus, Clock, CheckCircle2, Copy, ShieldCheck, Activity, AlertTriangle, XCircle, Send, Share2 } from 'lucide-react';
 import { getInvoices, createInvoice, logoutAdmin, getPayoutRequests, updatePayoutStatus } from '../utils/api';
 
 export default function Dashboard() {
@@ -24,7 +24,6 @@ export default function Dashboard() {
   
   const navigate = useNavigate();
 
-  // Fallback to your exact live Vercel URL if the env var isn't set yet
   const frontendUrl = import.meta.env.VITE_FRONTEND_URL || 'https://crytpo-digitaldost-f.vercel.app';
 
   useEffect(() => {
@@ -88,6 +87,30 @@ export default function Dashboard() {
   const copyToClipboard = (text) => {
     navigator.clipboard.writeText(text);
     showToast('Copied to clipboard!', 'success');
+  };
+
+  // --- NEW SHARE FUNCTION ---
+  const handleShare = async (inv) => {
+    const paymentLink = `${frontendUrl}/pay/${inv._id}`;
+    
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: `Invoice ${inv.invoiceNumber}`,
+          text: `Here is your invoice for ${inv.description}. Amount due: ${inv.requestedAmountWei} ${inv.currency}. Click the link to securely pay via Web3:`,
+          url: paymentLink,
+        });
+        showToast('Shared successfully.', 'success');
+      } catch (error) {
+        if (error.name !== 'AbortError') {
+          showToast('Failed to share.', 'error');
+        }
+      }
+    } else {
+      // Fallback for browsers that don't support native share (e.g. older desktop browsers)
+      copyToClipboard(paymentLink);
+      showToast('Share not supported on this browser. Link copied instead!', 'info');
+    }
   };
 
   const handleCreateInvoice = async (e) => {
@@ -276,12 +299,23 @@ export default function Dashboard() {
                             {inv.status === 'paid' ? <span className="inline-flex items-center gap-1.5 bg-[#10B981]/10 text-[#10B981] px-3 py-1 rounded-full text-xs font-bold"><CheckCircle2 className="w-3.5 h-3.5" /> Paid</span> : <span className="inline-flex items-center gap-1.5 bg-yellow-500/10 text-yellow-500 px-3 py-1 rounded-full text-xs font-bold"><Clock className="w-3.5 h-3.5" /> Pending</span>}
                           </td>
                           <td className="p-5 text-right">
-                            <button 
-                              onClick={() => copyToClipboard(`${frontendUrl}/pay/${inv._id}`)} 
-                              className="flex items-center justify-end gap-1.5 ml-auto px-3 py-2 bg-[#131B2A] hover:bg-white/5 text-slate-300 text-xs font-bold rounded-lg transition-all border border-white/10"
-                            >
-                              <Copy className="w-3.5 h-3.5" /> Copy Link
-                            </button>
+                            {/* Updated Actions Section with Copy AND Share buttons */}
+                            <div className="flex items-center justify-end gap-2">
+                              <button 
+                                onClick={() => copyToClipboard(`${frontendUrl}/pay/${inv._id}`)} 
+                                className="flex items-center gap-1.5 px-3 py-2 bg-[#131B2A] hover:bg-white/5 text-slate-300 text-xs font-bold rounded-lg transition-all border border-white/10"
+                                title="Copy Link"
+                              >
+                                <Copy className="w-3.5 h-3.5" /> Copy
+                              </button>
+                              <button 
+                                onClick={() => handleShare(inv)} 
+                                className="flex items-center gap-1.5 px-3 py-2 bg-[#10B981]/10 hover:bg-[#10B981]/20 text-[#10B981] text-xs font-bold rounded-lg transition-all border border-[#10B981]/20"
+                                title="Share Invoice"
+                              >
+                                <Share2 className="w-3.5 h-3.5" /> Share
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))
