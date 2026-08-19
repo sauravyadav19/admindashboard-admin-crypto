@@ -118,7 +118,7 @@ export default function Dashboard() {
       try {
         await navigator.share({
           title: `Invoice ${inv.invoiceNumber}`,
-          text: `Invoice for ${inv.description}. Amount due: ${inv.requestedAmountWei} ${inv.currency}.`,
+          text: `Invoice for ${inv.description}. Amount due: ${formatDisplayAmount(inv.requestedAmountWei)} ${inv.currency}.`,
           url: paymentLink,
         });
       } catch (error) {
@@ -208,6 +208,14 @@ export default function Dashboard() {
     }
   };
 
+  // --- NEW FORMATTER: Converts raw Wei to readable standard format dynamically ---
+  const formatDisplayAmount = (amountWei) => {
+    if (!amountWei) return '0.00';
+    const str = amountWei.toString();
+    // If it's already a decimal or too small to be Wei, return as is. Otherwise format it.
+    return (str.includes('.') || str.length < 12) ? str : ethers.formatEther(str);
+  };
+
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#06080C]">
@@ -248,8 +256,8 @@ export default function Dashboard() {
                 <input type="text" required maxLength={500} value={formData.description} onChange={(e) => setFormData({...formData, description: e.target.value})} className="w-full bg-[#131B2A] border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-[#10B981]" placeholder="Consulting Services" />
               </div>
               <div>
-                <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Amount (Raw Wei)</label>
-                <input type="text" required value={formData.requestedAmountWei} onChange={(e) => setFormData({...formData, requestedAmountWei: e.target.value})} className="w-full bg-[#131B2A] border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-[#10B981] font-mono" placeholder="1000000000000000000" />
+                <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Amount (Raw Wei or ETH)</label>
+                <input type="text" required value={formData.requestedAmountWei} onChange={(e) => setFormData({...formData, requestedAmountWei: e.target.value})} className="w-full bg-[#131B2A] border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-[#10B981] font-mono" placeholder="0.5 or 500000000000000000" />
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div>
@@ -323,7 +331,8 @@ export default function Dashboard() {
                             </div>
                           </td>
                           <td className="p-5">
-                            <div className="font-bold text-white text-sm">{inv.requestedAmountWei}</div>
+                            {/* Updated formatter applied here */}
+                            <div className="font-bold text-white text-sm">{formatDisplayAmount(inv.requestedAmountWei)}</div>
                             <div className="text-xs text-slate-500">{inv.currency}</div>
                           </td>
                           <td className="p-5">
@@ -383,7 +392,8 @@ export default function Dashboard() {
                             {req.reason && <p className="mt-1 text-xs text-slate-400 italic max-w-[200px] truncate">"{req.reason}"</p>}
                           </td>
                           <td className="p-5">
-                            <div className="font-bold text-white text-sm">{req.requestedAmountWei}</div>
+                            {/* Updated formatter applied here */}
+                            <div className="font-bold text-white text-sm">{formatDisplayAmount(req.requestedAmountWei)}</div>
                             <div className="text-xs text-slate-500">{req.currency}</div>
                           </td>
                           <td className="p-5">
@@ -433,7 +443,8 @@ export default function Dashboard() {
                             {pay.message && <div className="text-xs text-slate-400 italic max-w-[250px] truncate">"{pay.message}"</div>}
                           </td>
                           <td className="p-5">
-                            <div className="font-bold text-white text-sm">{pay.amountWei}</div>
+                            {/* Updated formatter applied here */}
+                            <div className="font-bold text-white text-sm">{formatDisplayAmount(pay.amountWei)}</div>
                             <div className="text-xs text-slate-500">{pay.currency}</div>
                           </td>
                           <td className="p-5">
