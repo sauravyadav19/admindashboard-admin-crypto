@@ -45,7 +45,6 @@ export const logoutAdmin = async () => {
   return res.json();
 };
 
-
 export const getPayoutRequests = async () => {
   const res = await fetch(`${API_BASE}/payouts`, {
     method: 'GET',
@@ -66,9 +65,13 @@ export const updatePayoutStatus = async (id, status, settlementTxHash = null) =>
 
 export const deleteInvoice = async (id) => {
   try {
-    const response = await api.delete(`/api/invoices/${id}`);
-    return response.data;
+    const res = await fetch(`${API_BASE}/invoices/${id}`, {
+      method: 'DELETE',
+      credentials: 'include', // Crucial: Sends the admin JWT cookie
+    });
+    return await res.json();
   } catch (error) {
-    return { success: false, error: error.response?.data?.error || 'Failed to delete invoice' };
+    console.error("Delete request error:", error);
+    return { success: false, error: 'Network error or failed to delete invoice' };
   }
 };
