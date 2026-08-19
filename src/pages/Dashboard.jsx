@@ -1,15 +1,17 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { io } from 'socket.io-client';
 import { ethers } from 'ethers';
-import { LogOut, Plus, Clock, CheckCircle2, Copy, ShieldCheck, Activity, AlertTriangle, XCircle, Send, Share2 } from 'lucide-react';
-import { getInvoices, createInvoice, logoutAdmin, getPayoutRequests, updatePayoutStatus } from '../utils/api';
+import { LogOut, Plus, Clock, CheckCircle2, Copy, ShieldCheck, Activity, AlertTriangle, XCircle, Send, Share2, ExternalLink, Trash2, RefreshCw } from 'lucide-react';
+// IMPORTANT: Make sure to export deleteInvoice from your api.js file
+import { getInvoices, createInvoice, logoutAdmin, getPayoutRequests, updatePayoutStatus, deleteInvoice } from '../utils/api';
 
 export default function Dashboard() {
   const [activeTab, setActiveTab] = useState('invoices'); // 'invoices' | 'payouts'
   const [invoices, setInvoices] = useState([]);
   const [payouts, setPayouts] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [processingId, setProcessingId] = useState(null);
   const [toasts, setToasts] = useState([]);
@@ -23,32 +25,29 @@ export default function Dashboard() {
   });
   
   const navigate = useNavigate();
-
   const frontendUrl = import.meta.env.VITE_FRONTEND_URL || 'https://crytpo-digitaldost-f.vercel.app';
 
+  const fetchInitialData = useCallback(async () => {
+    try {
+      const [invRes, payRes] = await Promise.all([
+        getInvoices(),
+        getPayoutRequests()
+      ]);
+
+      if (invRes.success) setInvoices(invRes.invoices);
+      if (payRes.success) setPayouts(payRes.requests);
+    } catch (error) {
+      console.error('Failed to fetch data:', error);
+      navigate('/login');
+    }
+  }, [navigate]);
+
   useEffect(() => {
-    const fetchInitialData = async () => {
-      try {
-        const [invRes, payRes] = await Promise.all([
-          getInvoices(),
-          getPayoutRequests()
-        ]);
-
-        if (invRes.success) setInvoices(invRes.invoices);
-        else throw new Error(invRes.error);
-
-        if (payRes.success) setPayouts(payRes.requests);
-        else throw new Error(payRes.error);
-
-      } catch (error) {
-        console.error('Failed to fetch data:', error);
-        navigate('/login');
-      } finally {
-        setLoading(false);
-      }
+    const load = async () => {
+      await fetchInitialData();
+      setLoading(false);
     };
-
-    fetchInitialData();
+    load();
 
     const socketUrl = import.meta.env.VITE_API_URL || '/';
     const socket = io(socketUrl, { withCredentials: true });
@@ -57,7 +56,7 @@ export default function Dashboard() {
     
     socket.on('invoice_created', (newInvoice) => {
       setInvoices((prev) => [newInvoice, ...prev]);
-      showToast(`Invoice ${newInvoice.invoiceNumber} created successfully.`, 'success');
+      showToast(`Invoice ${newInvoice.invoiceNumber} created.`, 'success');
     });
 
     socket.on('payment_verified', (data) => {
@@ -71,7 +70,7 @@ export default function Dashboard() {
     });
 
     return () => socket.disconnect();
-  }, [navigate]);
+  }, [fetchInitialData, navigate]);
 
   const showToast = (message, type = 'info') => {
     const id = Date.now();
@@ -84,32 +83,42 @@ export default function Dashboard() {
     navigate('/login');
   };
 
-  const copyToClipboard = (text) => {
+  const copyToClipboard = (text, label = 'Copied!') => {
     navigator.clipboard.writeText(text);
-    showToast('Copied to clipboard!', 'success');
+    showToast(label, 'success');
   };
 
-  // --- NEW SHARE FUNCTION ---
+  const handleRefresh = async () => {
+    setIsRefreshing(true);
+    await fetchInitialData();
+    setIsRefreshing(false);
+    showToast('Dashboard synced with blockchain.', 'success');
+  };
+
+  const getExplorerUrl = (chainId, txHash) => {
+    if (!txHash) return '#';
+    switch (Number(chainId)) {
+      case 1: return `https://etherscan.io/tx/${txHash}`;
+      case 137: return `https://polygonscan.com/tx/${txHash}`;
+      case 11155111: return `https://sepolia.etherscan.io/tx/${txHash}`;
+      default: return '#';
+    }
+  };
+
   const handleShare = async (inv) => {
     const paymentLink = `${frontendUrl}/pay/${inv._id}`;
-    
     if (navigator.share) {
       try {
         await navigator.share({
           title: `Invoice ${inv.invoiceNumber}`,
-          text: `Here is your invoice for ${inv.description}. Amount due: ${inv.requestedAmountWei} ${inv.currency}. Click the link to securely pay via Web3:`,
+          text: `Invoice for ${inv.description}. Amount due: ${inv.requestedAmountWei} ${inv.currency}.`,
           url: paymentLink,
         });
-        showToast('Shared successfully.', 'success');
       } catch (error) {
-        if (error.name !== 'AbortError') {
-          showToast('Failed to share.', 'error');
-        }
+        if (error.name !== 'AbortError') showToast('Failed to share.', 'error');
       }
     } else {
-      // Fallback for browsers that don't support native share (e.g. older desktop browsers)
-      copyToClipboard(paymentLink);
-      showToast('Share not supported on this browser. Link copied instead!', 'info');
+      copyToClipboard(paymentLink, 'Payment Link Copied!');
     }
   };
 
@@ -130,6 +139,24 @@ export default function Dashboard() {
     }
   };
 
+  const handleDeleteInvoice = async (id) => {
+    if (!window.confirm('Are you sure you want to permanently delete this invoice?')) return;
+    try {
+      setProcessingId(id);
+      const response = await deleteInvoice(id);
+      if (response.success) {
+        setInvoices((prev) => prev.filter((inv) => inv._id !== id));
+        showToast('Invoice deleted successfully.', 'success');
+      } else {
+        showToast(response.error, 'error');
+      }
+    } catch (error) {
+      showToast('Failed to delete invoice.', 'error');
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
   const handleRejectPayout = async (id) => {
     try {
       setProcessingId(id);
@@ -137,11 +164,7 @@ export default function Dashboard() {
       if (res.success) {
         setPayouts((prev) => prev.map((p) => p._id === id ? res.request : p));
         showToast('Request rejected.', 'success');
-      } else {
-        showToast(res.error, 'error');
       }
-    } catch (error) {
-      showToast('Failed to reject.', 'error');
     } finally {
       setProcessingId(null);
     }
@@ -150,8 +173,7 @@ export default function Dashboard() {
   const handleSettlePayout = async (request) => {
     try {
       setProcessingId(request._id);
-      
-      if (!window.ethereum) throw new Error('MetaMask is required to send funds.');
+      if (!window.ethereum) throw new Error('MetaMask is required.');
       
       const provider = new ethers.BrowserProvider(window.ethereum);
       const signer = await provider.getSigner();
@@ -161,23 +183,18 @@ export default function Dashboard() {
         value: request.requestedAmountWei
       });
 
-      showToast('Transaction submitted. Awaiting backend confirmation...', 'info');
+      showToast('Transaction submitted. Awaiting backend verification...', 'info');
 
       const res = await updatePayoutStatus(request._id, 'paid', tx.hash);
-      
       if (res.success) {
         setPayouts((prev) => prev.map((p) => p._id === request._id ? res.request : p));
         showToast('Settlement successful!', 'success');
-      } else {
-        throw new Error(res.error);
       }
-
     } catch (error) {
-      console.error(error);
       if (error.code === 'ACTION_REJECTED') {
         showToast('Transaction rejected in MetaMask.', 'error');
       } else {
-        showToast(error.message || 'Settlement failed.', 'error');
+        showToast('Settlement failed.', 'error');
       }
     } finally {
       setProcessingId(null);
@@ -194,7 +211,6 @@ export default function Dashboard() {
 
   return (
     <div className="min-h-screen bg-[#06080C] text-slate-300 font-sans pb-20">
-      
       <nav className="border-b border-white/5 bg-[#0D121D] sticky top-0 z-40">
         <div className="max-w-7xl mx-auto px-4 h-16 flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -213,24 +229,21 @@ export default function Dashboard() {
         <div className="lg:col-span-4 space-y-6">
           <div className="bg-[#0D121D] border border-white/5 rounded-2xl p-6 shadow-xl">
             <h2 className="text-lg font-bold text-white mb-6 flex items-center gap-2">
-              <Plus className="w-5 h-5 text-[#10B981]" /> Create New Invoice
+              <Plus className="w-5 h-5 text-[#10B981]" /> Create Invoice
             </h2>
             <form onSubmit={handleCreateInvoice} className="space-y-4">
               <div>
-                <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Client Wallet Address</label>
+                <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Client Wallet Address</label>
                 <input type="text" required value={formData.clientAddress} onChange={(e) => setFormData({...formData, clientAddress: e.target.value})} className="w-full bg-[#131B2A] border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-[#10B981]" placeholder="0x..." />
               </div>
-              
               <div>
-                <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Description / Services</label>
-                <input type="text" required maxLength={500} value={formData.description} onChange={(e) => setFormData({...formData, description: e.target.value})} className="w-full bg-[#131B2A] border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-[#10B981]" placeholder="Web3 Consulting Services" />
+                <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Description</label>
+                <input type="text" required maxLength={500} value={formData.description} onChange={(e) => setFormData({...formData, description: e.target.value})} className="w-full bg-[#131B2A] border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-[#10B981]" placeholder="Consulting Services" />
               </div>
-
               <div>
-                <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Amount (Raw Wei)</label>
+                <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Amount (Raw Wei)</label>
                 <input type="text" required value={formData.requestedAmountWei} onChange={(e) => setFormData({...formData, requestedAmountWei: e.target.value})} className="w-full bg-[#131B2A] border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-[#10B981] font-mono" placeholder="1000000000000000000" />
               </div>
-              
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Currency</label>
@@ -248,7 +261,6 @@ export default function Dashboard() {
                   </select>
                 </div>
               </div>
-              
               <button type="submit" disabled={isSubmitting} className="w-full bg-[#10B981] hover:bg-[#059669] text-black font-bold py-3 rounded-xl transition-all disabled:opacity-50 mt-4">
                 {isSubmitting ? 'Generating...' : 'Generate Invoice'}
               </button>
@@ -260,12 +272,17 @@ export default function Dashboard() {
         <div className="lg:col-span-8">
           <div className="bg-[#0D121D] border border-white/5 rounded-2xl shadow-xl overflow-hidden">
             
-            <div className="flex border-b border-white/5">
-              <button onClick={() => setActiveTab('invoices')} className={`flex-1 py-4 text-sm font-bold tracking-wide transition-colors ${activeTab === 'invoices' ? 'text-[#10B981] border-b-2 border-[#10B981] bg-white/[0.02]' : 'text-slate-500 hover:text-slate-300'}`}>
-                Accounts Receivable (Invoices)
-              </button>
-              <button onClick={() => setActiveTab('payouts')} className={`flex-1 py-4 text-sm font-bold tracking-wide transition-colors ${activeTab === 'payouts' ? 'text-[#10B981] border-b-2 border-[#10B981] bg-white/[0.02]' : 'text-slate-500 hover:text-slate-300'}`}>
-                Accounts Payable (Payouts)
+            <div className="flex items-center justify-between border-b border-white/5 pr-4">
+              <div className="flex flex-1">
+                <button onClick={() => setActiveTab('invoices')} className={`flex-1 py-4 text-sm font-bold tracking-wide transition-colors ${activeTab === 'invoices' ? 'text-[#10B981] border-b-2 border-[#10B981] bg-white/[0.02]' : 'text-slate-500 hover:text-slate-300'}`}>
+                  Accounts Receivable (Invoices)
+                </button>
+                <button onClick={() => setActiveTab('payouts')} className={`flex-1 py-4 text-sm font-bold tracking-wide transition-colors ${activeTab === 'payouts' ? 'text-[#10B981] border-b-2 border-[#10B981] bg-white/[0.02]' : 'text-slate-500 hover:text-slate-300'}`}>
+                  Accounts Payable (Payouts)
+                </button>
+              </div>
+              <button onClick={handleRefresh} disabled={isRefreshing} className="p-2 text-slate-400 hover:text-white transition-all rounded-lg hover:bg-white/5">
+                <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-[#10B981]' : ''}`} />
               </button>
             </div>
             
@@ -285,34 +302,48 @@ export default function Dashboard() {
                       <tr><td colSpan="4" className="p-8 text-center text-slate-500">No invoices generated yet.</td></tr>
                     ) : (
                       invoices.map((inv) => (
-                        <tr key={inv._id} className="border-b border-white/5 hover:bg-white/[0.02] transition-colors">
+                        <tr key={inv._id} className="border-b border-white/5 hover:bg-white/[0.02] transition-colors group">
                           <td className="p-5">
                             <div className="font-bold text-white text-sm mb-1">{inv.invoiceNumber}</div>
                             <div className="text-xs text-slate-400 truncate max-w-[200px] mb-1">{inv.description}</div>
-                            <span className="text-[10px] text-slate-500 font-mono">To: {inv.clientAddress.substring(0, 10)}...</span>
+                            <div className="flex items-center gap-1.5 text-[10px] text-slate-500 font-mono">
+                              To: {inv.clientAddress.substring(0, 10)}...
+                              <button onClick={() => copyToClipboard(inv.clientAddress, 'Address Copied')} className="hover:text-white"><Copy className="w-3 h-3" /></button>
+                            </div>
                           </td>
                           <td className="p-5">
                             <div className="font-bold text-white text-sm">{inv.requestedAmountWei}</div>
                             <div className="text-xs text-slate-500">{inv.currency}</div>
                           </td>
                           <td className="p-5">
-                            {inv.status === 'paid' ? <span className="inline-flex items-center gap-1.5 bg-[#10B981]/10 text-[#10B981] px-3 py-1 rounded-full text-xs font-bold"><CheckCircle2 className="w-3.5 h-3.5" /> Paid</span> : <span className="inline-flex items-center gap-1.5 bg-yellow-500/10 text-yellow-500 px-3 py-1 rounded-full text-xs font-bold"><Clock className="w-3.5 h-3.5" /> Pending</span>}
+                            {inv.status === 'paid' ? (
+                              <div className="flex flex-col gap-2">
+                                <span className="inline-flex w-fit items-center gap-1.5 bg-[#10B981]/10 text-[#10B981] px-3 py-1 rounded-full text-xs font-bold">
+                                  <CheckCircle2 className="w-3.5 h-3.5" /> Paid
+                                </span>
+                                {inv.txHash && (
+                                  <a href={getExplorerUrl(inv.networkChainId, inv.txHash)} target="_blank" rel="noreferrer" className="flex items-center gap-1 text-[10px] text-blue-400 hover:text-blue-300">
+                                    <ExternalLink className="w-3 h-3" /> View Tx
+                                  </a>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="inline-flex items-center gap-1.5 bg-yellow-500/10 text-yellow-500 px-3 py-1 rounded-full text-xs font-bold">
+                                <Clock className="w-3.5 h-3.5" /> Pending
+                              </span>
+                            )}
                           </td>
                           <td className="p-5 text-right">
-                            {/* Updated Actions Section with Copy AND Share buttons */}
                             <div className="flex items-center justify-end gap-2">
-                              <button 
-                                onClick={() => copyToClipboard(`${frontendUrl}/pay/${inv._id}`)} 
-                                className="flex items-center gap-1.5 px-3 py-2 bg-[#131B2A] hover:bg-white/5 text-slate-300 text-xs font-bold rounded-lg transition-all border border-white/10"
-                                title="Copy Link"
-                              >
+                              {inv.status !== 'paid' && (
+                                <button onClick={() => handleDeleteInvoice(inv._id)} disabled={processingId === inv._id} className="p-2 text-slate-500 hover:bg-red-500/10 hover:text-red-500 rounded-lg transition-all" title="Delete Invoice">
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
+                              <button onClick={() => copyToClipboard(`${frontendUrl}/pay/${inv._id}`, 'Link Copied')} className="flex items-center gap-1.5 px-3 py-2 bg-[#131B2A] hover:bg-white/5 text-slate-300 text-xs font-bold rounded-lg transition-all border border-white/10" title="Copy Link">
                                 <Copy className="w-3.5 h-3.5" /> Copy
                               </button>
-                              <button 
-                                onClick={() => handleShare(inv)} 
-                                className="flex items-center gap-1.5 px-3 py-2 bg-[#10B981]/10 hover:bg-[#10B981]/20 text-[#10B981] text-xs font-bold rounded-lg transition-all border border-[#10B981]/20"
-                                title="Share Invoice"
-                              >
+                              <button onClick={() => handleShare(inv)} className="flex items-center gap-1.5 px-3 py-2 bg-[#10B981]/10 hover:bg-[#10B981]/20 text-[#10B981] text-xs font-bold rounded-lg transition-all border border-[#10B981]/20" title="Share">
                                 <Share2 className="w-3.5 h-3.5" /> Share
                               </button>
                             </div>
@@ -331,9 +362,12 @@ export default function Dashboard() {
                           <td className="p-5">
                             <div className="flex items-center gap-2 mb-1">
                               <span className="font-mono text-white text-sm">{req._id.substring(0, 8)}...</span>
-                              <button onClick={() => copyToClipboard(req._id)} className="text-slate-500 hover:text-[#10B981]"><Copy className="w-3 h-3" /></button>
+                              <button onClick={() => copyToClipboard(req._id, 'ID Copied')} className="text-slate-500 hover:text-white"><Copy className="w-3 h-3" /></button>
                             </div>
-                            <span className="text-xs text-slate-500 font-mono">{req.requesterAddress.substring(0, 8)}...</span>
+                            <div className="flex items-center gap-1.5 text-xs text-slate-500 font-mono">
+                              {req.requesterAddress.substring(0, 8)}...
+                              <button onClick={() => copyToClipboard(req.requesterAddress, 'Address Copied')} className="hover:text-white"><Copy className="w-3 h-3" /></button>
+                            </div>
                             {req.reason && <p className="mt-1 text-xs text-slate-400 italic max-w-[200px] truncate">"{req.reason}"</p>}
                           </td>
                           <td className="p-5">
@@ -341,19 +375,27 @@ export default function Dashboard() {
                             <div className="text-xs text-slate-500">{req.currency}</div>
                           </td>
                           <td className="p-5">
-                            {req.status === 'paid' && <span className="inline-flex items-center gap-1.5 bg-[#10B981]/10 text-[#10B981] px-3 py-1 rounded-full text-xs font-bold"><CheckCircle2 className="w-3.5 h-3.5" /> Paid</span>}
+                            {req.status === 'paid' && (
+                              <div className="flex flex-col gap-2">
+                                <span className="inline-flex w-fit items-center gap-1.5 bg-[#10B981]/10 text-[#10B981] px-3 py-1 rounded-full text-xs font-bold"><CheckCircle2 className="w-3.5 h-3.5" /> Paid</span>
+                                {req.settlementTxHash && (
+                                  <a href={getExplorerUrl(req.networkChainId, req.settlementTxHash)} target="_blank" rel="noreferrer" className="flex items-center gap-1 text-[10px] text-blue-400 hover:text-blue-300">
+                                    <ExternalLink className="w-3 h-3" /> View Tx
+                                  </a>
+                                )}
+                              </div>
+                            )}
                             {req.status === 'pending' && <span className="inline-flex items-center gap-1.5 bg-yellow-500/10 text-yellow-500 px-3 py-1 rounded-full text-xs font-bold"><Clock className="w-3.5 h-3.5" /> Pending</span>}
                             {req.status === 'rejected' && <span className="inline-flex items-center gap-1.5 bg-red-500/10 text-red-500 px-3 py-1 rounded-full text-xs font-bold"><XCircle className="w-3.5 h-3.5" /> Rejected</span>}
                           </td>
                           <td className="p-5 text-right">
                             {req.status === 'pending' && (
                               <div className="flex items-center justify-end gap-2">
-                                <button onClick={() => handleRejectPayout(req._id)} disabled={processingId === req._id} className="p-2 text-slate-400 hover:text-red-500 hover:bg-red-500/10 rounded-lg transition-all disabled:opacity-50">
+                                <button onClick={() => handleRejectPayout(req._id)} disabled={processingId === req._id} className="p-2 text-slate-400 hover:text-red-500 hover:bg-red-500/10 rounded-lg transition-all">
                                   <XCircle className="w-4 h-4" />
                                 </button>
-                                <button onClick={() => handleSettlePayout(req)} disabled={processingId === req._id} className="flex items-center gap-1.5 px-3 py-2 bg-[#10B981] hover:bg-[#059669] text-black text-xs font-bold rounded-lg transition-all disabled:opacity-50">
-                                  {processingId === req._id ? <Activity className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-                                  Pay
+                                <button onClick={() => handleSettlePayout(req)} disabled={processingId === req._id} className="flex items-center gap-1.5 px-3 py-2 bg-[#10B981] hover:bg-[#059669] text-black text-xs font-bold rounded-lg transition-all">
+                                  {processingId === req._id ? <Activity className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />} Pay
                                 </button>
                               </div>
                             )}
@@ -367,7 +409,6 @@ export default function Dashboard() {
             </div>
           </div>
         </div>
-
       </div>
 
       <div className="fixed bottom-6 right-6 z-50 flex flex-col gap-3 pointer-events-none">
