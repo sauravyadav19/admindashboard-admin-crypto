@@ -63,3 +63,18 @@ export const updatePayoutStatus = async (id, status, settlementTxHash = null) =>
   });
   return res.json();
 };
+
+export const deleteInvoice = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const invoice = await Invoice.findById(id);
+    
+    if (!invoice) return res.status(404).json({ success: false, error: 'Invoice not found' });
+    if (invoice.status === 'paid') return res.status(400).json({ success: false, error: 'Cannot delete a paid invoice' });
+
+    await Invoice.findByIdAndDelete(id);
+    return res.status(200).json({ success: true, message: 'Invoice deleted' });
+  } catch (error) {
+    return res.status(500).json({ success: false, error: 'Failed to delete invoice' });
+  }
+};
