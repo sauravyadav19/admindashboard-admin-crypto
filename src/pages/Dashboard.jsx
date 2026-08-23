@@ -253,14 +253,22 @@ export default function Dashboard() {
     if (!amountWei) return '0.00';
     const str = amountWei.toString();
     
-    // If it's already a clean decimal or too small to be Wei, return as is.
-    if (str.includes('.') || str.length < 12) return str;
+    // If it's already a clean decimal (e.g. "1.5"), return as is.
+    if (str.includes('.')) return str;
     
     // Convert based on currency type
     if (currency.toUpperCase() === 'USDT') {
-      return ethers.formatUnits(str, 6);
+      // 1 USDT = 1,000,000 raw units (7 digits). 
+      // If the string is 6 digits or more, it is raw units from a payout request.
+      if (str.length >= 6) {
+        return ethers.formatUnits(str, 6);
+      }
+      return str; // Otherwise, assume it's a small admin-typed invoice (e.g. "500")
+    } else {
+      // ETH / MATIC uses 18 decimals. 
+      if (str.length < 12) return str;
+      return ethers.formatEther(str);
     }
-    return ethers.formatEther(str);
   };
 
   if (loading) {
