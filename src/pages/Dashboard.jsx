@@ -5,6 +5,17 @@ import { ethers } from 'ethers';
 import { LogOut, Plus, Clock, CheckCircle2, Copy, ShieldCheck, Activity, AlertTriangle, XCircle, Send, Share2, ExternalLink, Trash2, RefreshCw, ArrowDownLeft } from 'lucide-react';
 import { getInvoices, createInvoice, logoutAdmin, getPayoutRequests, updatePayoutStatus, deleteInvoice, getDirectPayments } from '../utils/api';
 
+// --- NEW: USDT Configuration Dictionary ---
+const USDT_CONFIG = {
+  decimals: 6,
+  addresses: {
+    1: '0xdac17f958d2ee523a2206206994597c13d831ec7',
+    137: '0xc2132d05d31c914a87c6611c10748aeb04b58e8f',
+    11155111: '0xaA8E23Fb1079EA71e0a56F48a2aA51851D8433D0',
+  },
+  abi: ["function transfer(address to, uint256 amount) returns (bool)"]
+};
+
 export default function Dashboard() {
   const [activeTab, setActiveTab] = useState('invoices'); // 'invoices' | 'payouts' | 'direct'
   const [invoices, setInvoices] = useState([]);
@@ -118,7 +129,7 @@ export default function Dashboard() {
       try {
         await navigator.share({
           title: `Invoice ${inv.invoiceNumber}`,
-          text: `Invoice for ${inv.description}. Amount due: ${formatDisplayAmount(inv.requestedAmountWei)} ${inv.currency}.`,
+          text: `Invoice for ${inv.description}. Amount due: ${formatDisplayAmount(inv.requestedAmountWei, inv.currency)} ${inv.currency}.`,
           url: paymentLink,
         });
       } catch (error) {
@@ -183,14 +194,43 @@ export default function Dashboard() {
       if (!window.ethereum) throw new Error('MetaMask is required.');
       
       const provider = new ethers.BrowserProvider(window.ethereum);
-      const signer = await provider.getSigner();
       
-      const tx = await signer.sendTransaction({
-        to: request.requesterAddress,
-        value: request.requestedAmountWei
-      });
+      // Enforce network matching
+      const network = await provider.getNetwork();
+      if (Number(network.chainId) !== request.networkChainId) {
+        try {
+          await window.ethereum.request({
+            method: 'wallet_switchEthereumChain',
+            params: [{ chainId: ethers.toQuantity(request.networkChainId) }],
+          });
+        } catch (switchError) {
+          throw new Error(`Please switch MetaMask to Chain ID ${request.networkChainId}`);
+        }
+      }
 
-      showToast('Transaction submitted. Awaiting backend verification...', 'info');
+      const updatedProvider = new ethers.BrowserProvider(window.ethereum);
+      const signer = await updatedProvider.getSigner();
+      
+      let tx;
+
+      // --- NEW: DUAL-LANE ADMIN PAYOUT EXECUTION ---
+      if (request.currency.toUpperCase() === 'USDT') {
+        const usdtAddress = USDT_CONFIG.addresses[request.networkChainId];
+        if (!usdtAddress) throw new Error(`USDT not configured for network ${request.networkChainId}`);
+        
+        const usdtContract = new ethers.Contract(usdtAddress, USDT_CONFIG.abi, signer);
+        tx = await usdtContract.transfer(request.requesterAddress, request.requestedAmountWei);
+      } else {
+        tx = await signer.sendTransaction({
+          to: request.requesterAddress,
+          value: request.requestedAmountWei
+        });
+      }
+
+      showToast('Transaction submitted. Awaiting confirmation...', 'info');
+
+      // Wait for it to be mined
+      await tx.wait(1);
 
       const res = await updatePayoutStatus(request._id, 'paid', tx.hash);
       if (res.success) {
@@ -201,19 +241,26 @@ export default function Dashboard() {
       if (error.code === 'ACTION_REJECTED') {
         showToast('Transaction rejected in MetaMask.', 'error');
       } else {
-        showToast('Settlement failed.', 'error');
+        showToast(error.message || 'Settlement failed.', 'error');
       }
     } finally {
       setProcessingId(null);
     }
   };
 
-  // --- NEW FORMATTER: Converts raw Wei to readable standard format dynamically ---
-  const formatDisplayAmount = (amountWei) => {
+  // --- UPGRADED FORMATTER: Dynamically handles 6 vs 18 decimals ---
+  const formatDisplayAmount = (amountWei, currency = 'ETH') => {
     if (!amountWei) return '0.00';
     const str = amountWei.toString();
-    // If it's already a decimal or too small to be Wei, return as is. Otherwise format it.
-    return (str.includes('.') || str.length < 12) ? str : ethers.formatEther(str);
+    
+    // If it's already a clean decimal or too small to be Wei, return as is.
+    if (str.includes('.') || str.length < 12) return str;
+    
+    // Convert based on currency type
+    if (currency.toUpperCase() === 'USDT') {
+      return ethers.formatUnits(str, 6);
+    }
+    return ethers.formatEther(str);
   };
 
   if (loading) {
@@ -256,8 +303,8 @@ export default function Dashboard() {
                 <input type="text" required maxLength={500} value={formData.description} onChange={(e) => setFormData({...formData, description: e.target.value})} className="w-full bg-[#131B2A] border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-[#10B981]" placeholder="Consulting Services" />
               </div>
               <div>
-                <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Amount (Raw Wei or ETH)</label>
-                <input type="text" required value={formData.requestedAmountWei} onChange={(e) => setFormData({...formData, requestedAmountWei: e.target.value})} className="w-full bg-[#131B2A] border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-[#10B981] font-mono" placeholder="0.5 or 500000000000000000" />
+                <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Amount (Raw Wei or Decimal)</label>
+                <input type="text" required value={formData.requestedAmountWei} onChange={(e) => setFormData({...formData, requestedAmountWei: e.target.value})} className="w-full bg-[#131B2A] border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-[#10B981] font-mono" placeholder="0.5 or 500000" />
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div>
@@ -265,6 +312,8 @@ export default function Dashboard() {
                   <select value={formData.currency} onChange={(e) => setFormData({...formData, currency: e.target.value})} className="w-full bg-[#131B2A] border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-[#10B981]">
                     <option value="ETH">ETH</option>
                     <option value="MATIC">MATIC</option>
+                    {/* NEW: USDT added to the dropdown */}
+                    <option value="USDT">USDT</option>
                   </select>
                 </div>
                 <div>
@@ -331,8 +380,8 @@ export default function Dashboard() {
                             </div>
                           </td>
                           <td className="p-5">
-                            {/* Updated formatter applied here */}
-                            <div className="font-bold text-white text-sm">{formatDisplayAmount(inv.requestedAmountWei)}</div>
+                            {/* Updated formatter applied here, passing currency */}
+                            <div className="font-bold text-white text-sm">{formatDisplayAmount(inv.requestedAmountWei, inv.currency)}</div>
                             <div className="text-xs text-slate-500">{inv.currency}</div>
                           </td>
                           <td className="p-5">
@@ -393,7 +442,7 @@ export default function Dashboard() {
                           </td>
                           <td className="p-5">
                             {/* Updated formatter applied here */}
-                            <div className="font-bold text-white text-sm">{formatDisplayAmount(req.requestedAmountWei)}</div>
+                            <div className="font-bold text-white text-sm">{formatDisplayAmount(req.requestedAmountWei, req.currency)}</div>
                             <div className="text-xs text-slate-500">{req.currency}</div>
                           </td>
                           <td className="p-5">
@@ -444,7 +493,7 @@ export default function Dashboard() {
                           </td>
                           <td className="p-5">
                             {/* Updated formatter applied here */}
-                            <div className="font-bold text-white text-sm">{formatDisplayAmount(pay.amountWei)}</div>
+                            <div className="font-bold text-white text-sm">{formatDisplayAmount(pay.amountWei, pay.currency)}</div>
                             <div className="text-xs text-slate-500">{pay.currency}</div>
                           </td>
                           <td className="p-5">
