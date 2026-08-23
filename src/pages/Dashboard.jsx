@@ -11,7 +11,7 @@ const USDT_CONFIG = {
   addresses: {
     1: '0xdac17f958d2ee523a2206206994597c13d831ec7',
     137: '0xc2132d05d31c914a87c6611c10748aeb04b58e8f',
-    11155111: '0xaA8E23Fb1079EA71e0a56F48a2aA51851D8433D0',
+    11155111: '0x86CBA10A5fA10b9791399156eb3840bc9dEf101F',
   },
   abi: ["function transfer(address to, uint256 amount) returns (bool)"]
 };
