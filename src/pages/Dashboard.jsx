@@ -5,7 +5,12 @@ import { ethers } from 'ethers';
 import { LogOut, Plus, Clock, CheckCircle2, Copy, ShieldCheck, Activity, AlertTriangle, XCircle, Send, Share2, ExternalLink, Trash2, RefreshCw, ArrowDownLeft } from 'lucide-react';
 import { getInvoices, createInvoice, logoutAdmin, getPayoutRequests, updatePayoutStatus, deleteInvoice, getDirectPayments } from '../utils/api';
 
-// --- NEW: USDT Configuration Dictionary ---
+// --- NEW: Universal Wallet Adapter Imports ---
+import { useAppKit, useAppKitProvider } from '@reown/appkit/react';
+import { useWallet } from '@tronweb3/tronwallet-adapter-react-hooks';
+import { WalletActionButton } from '@tronweb3/tronwallet-adapter-react-ui';
+
+// USDT & TRON Configuration Dictionaries
 const USDT_CONFIG = {
   decimals: 6,
   addresses: {
@@ -16,8 +21,16 @@ const USDT_CONFIG = {
   abi: ["function transfer(address to, uint256 amount) returns (bool)"]
 };
 
+// TRC-20 USDT Mainnet Address
+const TRON_USDT_ADDRESS = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
+
 export default function Dashboard() {
-  const [activeTab, setActiveTab] = useState('invoices'); // 'invoices' | 'payouts' | 'direct'
+  // --- Universal Wallet Hooks ---
+  const { open: openAppKit } = useAppKit();
+  const { walletProvider } = useAppKitProvider('eip155'); // Secures the active EVM provider
+  const { connected: isTronConnected } = useWallet(); // Checks if a Tron wallet is active
+
+  const [activeTab, setActiveTab] = useState('invoices'); 
   const [invoices, setInvoices] = useState([]);
   const [payouts, setPayouts] = useState([]);
   const [directPayments, setDirectPayments] = useState([]);
@@ -115,6 +128,7 @@ export default function Dashboard() {
 
   const getExplorerUrl = (chainId, txHash) => {
     if (!txHash) return '#';
+    if (chainId === 'TRON') return `https://tronscan.org/#/transaction/${txHash}`;
     switch (Number(chainId)) {
       case 1: return `https://etherscan.io/tx/${txHash}`;
       case 137: return `https://polygonscan.com/tx/${txHash}`;
@@ -188,58 +202,91 @@ export default function Dashboard() {
     }
   };
 
+  // --- UPGRADED: Universal Wallet Adapter Settlement ---
   const handleSettlePayout = async (request) => {
     try {
       setProcessingId(request._id);
-      if (!window.ethereum) throw new Error('MetaMask is required.');
-      
-      const provider = new ethers.BrowserProvider(window.ethereum);
-      
-      // Enforce network matching
-      const network = await provider.getNetwork();
-      if (Number(network.chainId) !== request.networkChainId) {
-        try {
-          await window.ethereum.request({
-            method: 'wallet_switchEthereumChain',
-            params: [{ chainId: ethers.toQuantity(request.networkChainId) }],
-          });
-        } catch (switchError) {
-          throw new Error(`Please switch MetaMask to Chain ID ${request.networkChainId}`);
+      const isTronNetwork = request.networkChainId === 'TRON';
+      let txHash = '';
+
+      // ----------------------------------------
+      // LANE A: TRON EXECUTION
+      // ----------------------------------------
+      if (isTronNetwork) {
+        if (!isTronConnected || !window.tronWeb || !window.tronWeb.defaultAddress.base58) {
+          throw new Error('Please connect your Tron wallet using the button in the top right to settle Tron requests.');
         }
-      }
 
-      const updatedProvider = new ethers.BrowserProvider(window.ethereum);
-      const signer = await updatedProvider.getSigner();
-      
-      let tx;
+        const tronAmountStr = request.requestedAmountWei; 
 
-      // --- NEW: DUAL-LANE ADMIN PAYOUT EXECUTION ---
-      if (request.currency.toUpperCase() === 'USDT') {
-        const usdtAddress = USDT_CONFIG.addresses[request.networkChainId];
-        if (!usdtAddress) throw new Error(`USDT not configured for network ${request.networkChainId}`);
+        if (request.currency.toUpperCase() === 'USDT') {
+          const trc20Contract = await window.tronWeb.contract().at(TRON_USDT_ADDRESS);
+          txHash = await trc20Contract.transfer(request.requesterAddress, tronAmountStr).send({
+            feeLimit: 1500000000
+          });
+        } else {
+          const tx = await window.tronWeb.trx.sendTransaction(request.requesterAddress, tronAmountStr);
+          if (!tx.result) throw new Error("Tron transaction failed to broadcast.");
+          txHash = tx.txid || tx.transaction.txID;
+        }
         
-        const usdtContract = new ethers.Contract(usdtAddress, USDT_CONFIG.abi, signer);
-        tx = await usdtContract.transfer(request.requesterAddress, request.requestedAmountWei);
-      } else {
-        tx = await signer.sendTransaction({
-          to: request.requesterAddress,
-          value: request.requestedAmountWei
-        });
+        showToast('Tron transaction submitted. Awaiting confirmation...', 'info');
+        await new Promise(resolve => setTimeout(resolve, 3000));
+
+      } 
+      // ----------------------------------------
+      // LANE B: EVM EXECUTION
+      // ----------------------------------------
+      else {
+        if (!walletProvider) throw new Error('Please connect your EVM wallet using the button in the top right.');
+        
+        const provider = new ethers.BrowserProvider(walletProvider);
+        
+        const network = await provider.getNetwork();
+        if (Number(network.chainId) !== request.networkChainId) {
+          try {
+            await walletProvider.request({
+              method: 'wallet_switchEthereumChain',
+              params: [{ chainId: ethers.toQuantity(request.networkChainId) }],
+            });
+          } catch (switchError) {
+            throw new Error(`Please switch your wallet to Chain ID ${request.networkChainId}`);
+          }
+        }
+
+        const updatedProvider = new ethers.BrowserProvider(walletProvider);
+        const signer = await updatedProvider.getSigner();
+        
+        let txResponse;
+
+        if (request.currency.toUpperCase() === 'USDT') {
+          const usdtAddress = USDT_CONFIG.addresses[request.networkChainId];
+          if (!usdtAddress) throw new Error(`USDT not configured for network ${request.networkChainId}`);
+          
+          const usdtContract = new ethers.Contract(usdtAddress, USDT_CONFIG.abi, signer);
+          txResponse = await usdtContract.transfer(request.requesterAddress, request.requestedAmountWei);
+        } else {
+          txResponse = await signer.sendTransaction({
+            to: request.requesterAddress,
+            value: request.requestedAmountWei
+          });
+        }
+
+        showToast('EVM transaction submitted. Awaiting confirmation...', 'info');
+        await txResponse.wait(1);
+        txHash = txResponse.hash;
       }
 
-      showToast('Transaction submitted. Awaiting confirmation...', 'info');
-
-      // Wait for it to be mined
-      await tx.wait(1);
-
-      const res = await updatePayoutStatus(request._id, 'paid', tx.hash);
+      // --- COMMON: Update Database ---
+      const res = await updatePayoutStatus(request._id, 'paid', txHash);
       if (res.success) {
         setPayouts((prev) => prev.map((p) => p._id === request._id ? res.request : p));
         showToast('Settlement successful!', 'success');
       }
+
     } catch (error) {
-      if (error.code === 'ACTION_REJECTED') {
-        showToast('Transaction rejected in MetaMask.', 'error');
+      if (error.code === 'ACTION_REJECTED' || (error.message && error.message.includes('declined'))) {
+        showToast('Transaction rejected by admin in wallet extension.', 'error');
       } else {
         showToast(error.message || 'Settlement failed.', 'error');
       }
@@ -248,24 +295,18 @@ export default function Dashboard() {
     }
   };
 
-  // --- UPGRADED FORMATTER: Dynamically handles 6 vs 18 decimals ---
   const formatDisplayAmount = (amountWei, currency = 'ETH') => {
     if (!amountWei) return '0.00';
     const str = amountWei.toString();
     
-    // If it's already a clean decimal (e.g. "1.5"), return as is.
     if (str.includes('.')) return str;
     
-    // Convert based on currency type
-    if (currency.toUpperCase() === 'USDT') {
-      // 1 USDT = 1,000,000 raw units (7 digits). 
-      // If the string is 6 digits or more, it is raw units from a payout request.
+    if (currency.toUpperCase() === 'USDT' || currency.toUpperCase() === 'TRX') {
       if (str.length >= 6) {
         return ethers.formatUnits(str, 6);
       }
-      return str; // Otherwise, assume it's a small admin-typed invoice (e.g. "500")
+      return str; 
     } else {
-      // ETH / MATIC uses 18 decimals. 
       if (str.length < 12) return str;
       return ethers.formatEther(str);
     }
@@ -287,9 +328,26 @@ export default function Dashboard() {
             <ShieldCheck className="w-6 h-6 text-[#10B981]" />
             <span className="font-bold text-white tracking-wide">TRUST Admin</span>
           </div>
-          <button onClick={handleLogout} className="flex items-center gap-2 text-sm font-semibold text-slate-400 hover:text-white transition-colors">
-            <LogOut className="w-4 h-4" /> Logout
-          </button>
+          
+          {/* NEW: Universal Connect Buttons In Navbar */}
+          <div className="flex items-center gap-4">
+            <button 
+              onClick={() => openAppKit()} 
+              className="px-3 py-1.5 bg-blue-600/10 hover:bg-blue-600/20 text-blue-400 border border-blue-500/20 rounded-lg text-xs font-bold transition-all"
+            >
+              {walletProvider ? 'EVM Connected' : 'Connect EVM'}
+            </button>
+            
+            <div className="scale-90 origin-right">
+              <WalletActionButton />
+            </div>
+
+            <div className="w-px h-6 bg-white/10 mx-2"></div>
+
+            <button onClick={handleLogout} className="flex items-center gap-2 text-sm font-semibold text-slate-400 hover:text-white transition-colors">
+              <LogOut className="w-4 h-4" /> Logout
+            </button>
+          </div>
         </div>
       </nav>
 
@@ -320,16 +378,17 @@ export default function Dashboard() {
                   <select value={formData.currency} onChange={(e) => setFormData({...formData, currency: e.target.value})} className="w-full bg-[#131B2A] border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-[#10B981]">
                     <option value="ETH">ETH</option>
                     <option value="MATIC">MATIC</option>
-                    {/* NEW: USDT added to the dropdown */}
                     <option value="USDT">USDT</option>
+                    <option value="TRX">TRX</option>
                   </select>
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Network ID</label>
-                  <select value={formData.networkChainId} onChange={(e) => setFormData({...formData, networkChainId: Number(e.target.value)})} className="w-full bg-[#131B2A] border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-[#10B981]">
+                  <select value={formData.networkChainId} onChange={(e) => setFormData({...formData, networkChainId: e.target.value === 'TRON' ? 'TRON' : Number(e.target.value)})} className="w-full bg-[#131B2A] border border-white/10 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-[#10B981]">
                     <option value={1}>1 (Mainnet)</option>
                     <option value={137}>137 (Polygon)</option>
                     <option value={11155111}>11155111 (Sepolia)</option>
+                    <option value="TRON">TRON (TronGrid)</option>
                   </select>
                 </div>
               </div>
@@ -388,7 +447,6 @@ export default function Dashboard() {
                             </div>
                           </td>
                           <td className="p-5">
-                            {/* Updated formatter applied here, passing currency */}
                             <div className="font-bold text-white text-sm">{formatDisplayAmount(inv.requestedAmountWei, inv.currency)}</div>
                             <div className="text-xs text-slate-500">{inv.currency}</div>
                           </td>
@@ -449,7 +507,6 @@ export default function Dashboard() {
                             {req.reason && <p className="mt-1 text-xs text-slate-400 italic max-w-[200px] truncate">"{req.reason}"</p>}
                           </td>
                           <td className="p-5">
-                            {/* Updated formatter applied here */}
                             <div className="font-bold text-white text-sm">{formatDisplayAmount(req.requestedAmountWei, req.currency)}</div>
                             <div className="text-xs text-slate-500">{req.currency}</div>
                           </td>
@@ -473,7 +530,11 @@ export default function Dashboard() {
                                 <button onClick={() => handleRejectPayout(req._id)} disabled={processingId === req._id} className="p-2 text-slate-400 hover:text-red-500 hover:bg-red-500/10 rounded-lg transition-all">
                                   <XCircle className="w-4 h-4" />
                                 </button>
-                                <button onClick={() => handleSettlePayout(req)} disabled={processingId === req._id} className="flex items-center gap-1.5 px-3 py-2 bg-[#10B981] hover:bg-[#059669] text-black text-xs font-bold rounded-lg transition-all">
+                                <button 
+                                  onClick={() => handleSettlePayout(req)} 
+                                  disabled={processingId === req._id} 
+                                  className={`flex items-center gap-1.5 px-3 py-2 ${request.networkChainId === 'TRON' ? 'bg-red-500 hover:bg-red-600 text-white' : 'bg-[#10B981] hover:bg-[#059669] text-black'} text-xs font-bold rounded-lg transition-all`}
+                                >
                                   {processingId === req._id ? <Activity className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />} Pay
                                 </button>
                               </div>
